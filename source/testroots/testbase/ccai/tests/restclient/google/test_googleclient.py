@@ -12,7 +12,9 @@ __credits__ = []
 
 
 import base64
+import copy
 import json
+import pickle
 
 from typing import Any, Dict, List, Optional
 
@@ -187,6 +189,36 @@ def test_nested_messages_stay_attribute_addressable():
     first = obj.network_interfaces[0]
     assert first.network_ip == "10.0.0.5"
     assert first.access_configs[0].nat_ip == "1.2.3.4"
+    return
+
+
+def test_myt790_items_attribute_is_the_repeated_field():
+    obj = ProtoObject({"items": [{"key": "user-data", "value": "x"}]})
+
+    # 'items' is a repeated Compute field (metadata.items, list bodies) as
+    # well as a dict method; attribute access must give the field.
+    assert obj.items == [{"key": "user-data", "value": "x"}]
+    assert obj.items[0].key == "user-data"
+    return
+
+
+def test_myt790_unset_items_is_an_empty_list():
+    metadata = ProtoObject({"fingerprint": "abc"})
+
+    assert list(metadata.items) == []
+    return
+
+
+def test_myt790_items_still_behaves_as_the_dict_method_when_called():
+    obj = ProtoObject({"fingerprint": "abc",
+                       "items": [{"key": "k", "value": "v"}]})
+
+    assert dict(obj.items()) == {"fingerprint": "abc",
+                                 "items": [{"key": "k", "value": "v"}]}
+    # json, copy and pickle call items() on a dict subclass.
+    assert json.loads(json.dumps(obj)) == obj
+    assert copy.deepcopy(obj) == obj
+    assert pickle.loads(pickle.dumps(obj)) == obj
     return
 
 
@@ -403,6 +435,33 @@ def test_other_failures_raise_the_general_error():
         transport.request(method="GET", url="https://host/x")
 
     assert isinstance(caught.value, NotFound) is False
+    return
+
+
+def test_myt782_non_json_success_body_is_an_error():
+    transport, session = _transport()
+    session.queue(method="GET", match="/x",
+                  response=FakeResponse(
+                      status_code=200,
+                      text="<html><body>Proxy maintenance page</body></html>"))
+
+    with testbase.raises(GoogleApiError) as caught:
+        transport.request(method="GET", url="https://host/x")
+
+    # An intercepting proxy's 200 page must not read as "no resources".
+    assert caught.value.status == 200
+    assert "Proxy maintenance page" in caught.value.body
+    return
+
+
+def test_empty_success_body_is_still_an_empty_object():
+    transport, session = _transport()
+    session.queue(method="DELETE", match="/x",
+                  response=FakeResponse(status_code=204, text=""))
+
+    result = transport.request(method="DELETE", url="https://host/x")
+
+    assert result == {}
     return
 
 
@@ -631,6 +690,47 @@ def test_bucket_delete_force_empties_the_bucket_first():
     assert methods[1][1].endswith("/b/bkt-a/o/dir%2Fobj-1")
     assert methods[2][0] == "DELETE"
     assert methods[2][1].endswith("/b/bkt-a")
+    return
+
+
+def test_myt606_force_delete_removes_every_generation():
+    session = FakeSession()
+    session.queue(method="GET", match="/b/bkt-a/o",
+                  response=FakeResponse(payload={
+                      "items": [{"name": "a.txt", "generation": "1"},
+                                {"name": "a.txt", "generation": "2"}]}))
+    client, session = _storage(session)
+
+    Bucket(client=client, name="bkt-a").delete(force=True)
+
+    # A versioned bucket keeps noncurrent generations that only a versioned
+    # listing shows; each must be deleted by generation or the bucket delete
+    # fails as "not empty".
+    assert session.calls[0]["params"]["versions"] == "true"
+    object_deletes = [call for call in session.calls
+                      if call["method"] == "DELETE" and "/o/" in call["url"]]
+    assert [call["params"] for call in object_deletes] == [
+        {"generation": "1"}, {"generation": "2"}]
+    assert session.calls[-1]["url"].endswith("/b/bkt-a")
+    return
+
+
+def test_myt606_versioned_listing_keeps_its_paging():
+    session = FakeSession()
+    session.queue(method="GET", match="/b/bkt-a/o",
+                  response=FakeResponse(payload={
+                      "items": [{"name": "a", "generation": "5"}],
+                      "nextPageToken": "t2"}))
+    session.queue(method="GET", match="/b/bkt-a/o",
+                  response=FakeResponse(payload={
+                      "items": [{"name": "b", "generation": "6"}]}))
+    client, session = _storage(session)
+
+    Bucket(client=client, name="bkt-a").delete(force=True)
+
+    listings = [call for call in session.calls if call["method"] == "GET"]
+    assert len(listings) == 2
+    assert listings[1]["params"] == {"versions": "true", "pageToken": "t2"}
     return
 
 

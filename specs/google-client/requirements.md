@@ -51,6 +51,11 @@ working unchanged.
 5. WHEN an attribute name begins with `_` THE SYSTEM SHALL raise
    `AttributeError` rather than resolve it as an API field, so copy, pickle
    and inspection machinery does not observe phantom attributes.
+6. WHEN the `items` attribute is read THE SYSTEM SHALL return the `items`
+   field (`[]` when unset), not the `dict.items` method it collides with; the
+   returned list SHALL still behave as `dict.items()` when called, so
+   `message.items()` and the `json`, `copy` and `pickle` machinery keep
+   working (MYT-790).
 
 ### Requirement 2: Acquire Access Tokens From Either Credential Kind
 
@@ -103,8 +108,11 @@ written once.
    URL, status and reason.
 4. WHEN a failure body carries `{"error": {"message": ...}}` THE SYSTEM SHALL
    use that message as the reason in preference to the HTTP reason phrase.
-5. WHEN a success response has an empty or undecodable body THE SYSTEM SHALL
-   return an empty `ProtoObject` rather than raise.
+5. WHEN a success response has an empty body THE SYSTEM SHALL return an empty
+   `ProtoObject`. WHEN a success response has a non-empty body that is not JSON
+   (an intercepting proxy's page, a truncated body) THE SYSTEM SHALL raise
+   `GoogleApiError` carrying the status and the raw body, because an empty
+   result would read as "no resources" (MYT-782).
 6. WHEN a success body decodes to something other than an object THE SYSTEM
    SHALL return it wrapped as `ProtoObject({"items": ...})`.
 7. THE SYSTEM SHALL accept an injected session object, which is the seam the
@@ -183,8 +191,10 @@ block the teardown.
 4. WHEN `list_buckets(prefix)` is called THE SYSTEM SHALL filter server-side
    by prefix and SHALL walk every page.
 5. WHEN a bucket is deleted with `force=True` THE SYSTEM SHALL delete every
-   object in the bucket first, walking every page of the object listing,
-   because the API refuses to delete a non-empty bucket.
+   object in the bucket first, walking every page of a VERSIONED object
+   listing (`versions=true`) and deleting each entry by its `generation`,
+   because the API refuses to delete a non-empty bucket and, in a versioned
+   bucket, a delete by name leaves a noncurrent version behind (MYT-606).
 6. THE SYSTEM SHALL percent-encode object names with no safe characters, since
    object names routinely contain `/` which would otherwise address a
    different resource.
