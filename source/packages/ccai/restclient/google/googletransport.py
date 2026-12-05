@@ -70,7 +70,8 @@ class GoogleTransport:
             :returns: The decoded response, empty when there is no body.
 
             :raises: :class:`NotFound` on 404, otherwise
-                :class:`GoogleApiError` on a non-success status.
+                :class:`GoogleApiError` on a non-success status or on a
+                success response whose body is not JSON.
         """
         query: Dict[str, Any] = {}
         if params is not None:
@@ -124,9 +125,23 @@ class GoogleTransport:
 
         try:
             decoded = response.json()
-        except Exception:
-            rtnval = ProtoObject()
-            return rtnval
+        except ValueError as xcpt:
+            # A success status with a body that is not JSON (an intercepting
+            # proxy's page, a truncated body) must not read as an empty
+            # answer: a listing would come back as "no resources".
+            excerpt = text.strip()[:200]
+
+            err_msg_lines = ["The Google Cloud API answered with a body that "
+                             "is not JSON."]
+            err_msg_lines.append("METHOD: {}".format(method))
+            err_msg_lines.append("URL: {}".format(url))
+            err_msg_lines.append("STATUS: {}".format(status))
+            err_msg_lines.append("BODY: {}".format(excerpt))
+            err_msg = os.linesep.join(err_msg_lines)
+
+            raise GoogleApiError(err_msg, status=status,
+                                 reason="non-JSON success body",
+                                 body=text) from xcpt
 
         wrapped = wrap_value(decoded)
         if isinstance(wrapped, ProtoObject) is True:

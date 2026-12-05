@@ -164,6 +164,40 @@ def wrap_value(value: Any) -> Any:
     return rtnval
 
 
+class RepeatedItemsField(list):
+    """
+        The value of a message's ``items`` field.
+
+        ``items`` is both a repeated field of the Compute API (list bodies,
+        ``metadata.items``) and a ``dict`` method, and normal attribute lookup
+        would always find the method.  This list answers the field, and when
+        CALLED still behaves as ``dict.items()`` of the owning message, so
+        ``for entry in metadata.items`` and ``message.items()`` both work, as
+        do the ``json``, ``copy`` and ``pickle`` machinery that call
+        ``items()`` on a ``dict`` subclass.
+    """
+
+    def __init__(self, values: Any, *, owner: dict) -> None:
+        """
+            Construct a RepeatedItemsField.
+
+            :param values: The field's entries.
+            :param owner: The message the field belongs to.
+        """
+        super().__init__(values)
+        self._owner = owner
+        return
+
+    def __call__(self) -> Any:
+        """
+            Behave as the owning message's ``dict.items()``.
+
+            :returns: The owning message's items view.
+        """
+        rtnval = dict.items(self._owner)
+        return rtnval
+
+
 class ProtoObject(dict):
     """
         A ``dict`` of Google Cloud JSON presented as a protobuf message.
@@ -171,6 +205,28 @@ class ProtoObject(dict):
         Attribute lookup accepts either spelling and answers an unset field
         with its typed zero value rather than ``None``.
     """
+
+    def __getattribute__(self, name: str) -> Any:
+        """
+            Resolve attribute access, letting the ``items`` field shadow the
+            ``dict`` method it collides with.
+
+            :param name: The attribute name.
+
+            :returns: For ``items``, a :class:`RepeatedItemsField` holding the
+                field's entries (empty when unset) that is also callable as
+                ``dict.items()``; otherwise normal attribute resolution.
+        """
+        if name == "items":
+            if dict.__contains__(self, "items") is False:
+                rtnval = RepeatedItemsField([], owner=self)
+                return rtnval
+            value = coerce_value(name, dict.__getitem__(self, "items"))
+            if isinstance(value, list) is True:
+                rtnval = RepeatedItemsField(value, owner=self)
+                return rtnval
+        rtnval = object.__getattribute__(self, name)
+        return rtnval
 
     def __getattr__(self, name: str) -> Any:
         """

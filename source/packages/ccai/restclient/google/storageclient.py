@@ -233,13 +233,19 @@ class StorageClient:
 
     def _delete_objects(self, *, bucket_name: str) -> None:
         """
-            Delete every object in a bucket.
+            Delete every object in a bucket, every generation of it.
+
+            In a versioned bucket a delete by name only turns the live
+            version noncurrent, and noncurrent versions appear only in a
+            versioned listing; the bucket would stay non-empty and its delete
+            would fail.  So the listing asks for every version and each one is
+            deleted by its generation.
 
             :param bucket_name: The bucket name.
 
             :returns: ``None``
         """
-        params: Dict[str, Any] = {}
+        params: Dict[str, Any] = {"versions": "true"}
 
         while True:
             payload = self._transport.request(
@@ -252,10 +258,15 @@ class StorageClient:
                 name = entry.get("name", None)
                 if name is None:
                     continue
+                delete_params: Dict[str, Any] = {}
+                generation = entry.get("generation", None)
+                if generation is not None:
+                    delete_params["generation"] = str(generation)
                 self._transport.request(
                     method="DELETE",
                     url="{}/b/{}/o/{}".format(self._endpoint, bucket_name,
-                                              _quote(str(name))))
+                                              _quote(str(name))),
+                    params=delete_params)
 
             token = payload.get("nextPageToken", None)
             if token is None or len(str(token)) == 0:
